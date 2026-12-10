@@ -157,16 +157,21 @@ def _process(event: dict[str, Any], record) -> dict[str, Any]:
     _check_time_order(event, state)
 
     if event_type == "RULES_UPDATE":
+        _record_time(event, state)
         return _rules_update(event, state)
 
     if event_type == "SESSION_END":
+        _record_time(event, state)
         return _ack()
 
     if event_type == "ANALYST_VERDICT":
         _apply_verdict(event, state)
+        _record_time(event, state)
         return _ack()
 
     _check_accounts(event, state)
+
+    _record_time(event, state)
 
     response = apply_event(
         event,
@@ -191,16 +196,31 @@ def _check_time_order(event: dict[str, Any], state: SessionState) -> None:
     Problem Statement Section 7.2: ``ts`` is strictly increasing with seq,
     so a higher seq always happened later. An event that breaks the order
     is a malformed event, and it changes nothing.
-    """
-    previous = state.timestamps.get(event["seq"] - 1)
 
-    if previous is None:
+    The comparison is made against the last event the night processed, not
+    against the event with the seq just below this one. A sequence number
+    may be missing for good: when the gap timeout gives a gap up, the night
+    moves past the missing seq, and the event that follows it is still later
+    than the one before the gap.
+    """
+    last = state.last_event
+
+    if last is None:
         return
 
-    if _timestamp(event) <= previous:
+    if _timestamp(event) <= last[1]:
         raise SequenceError("INVALID_FIELD", consumes_turn=False)
 
-    state.timestamps[event["seq"]] = _timestamp(event)
+
+def _record_time(event: dict[str, Any], state: SessionState) -> None:
+    """Remember the event time of an event the night accepted.
+
+    The event time is recorded only once the event has passed every check,
+    because an event that is rejected changes no state (Problem Statement
+    Section 8.4). The event that comes after it may therefore carry the same
+    event time.
+    """
+    state.last_event = (event["seq"], _timestamp(event))
 
 
 def _timestamp(event: dict[str, Any]) -> datetime:
@@ -225,7 +245,7 @@ def _session_start(event: dict[str, Any], record) -> dict[str, Any]:
     record.data["state"] = state
     record.data["config"] = config
 
-    state.timestamps[1] = _timestamp(event)
+    state.last_event = (event["seq"], _timestamp(event))
 
     try:
         state.active_ruleset = compile_ruleset(config.rules)

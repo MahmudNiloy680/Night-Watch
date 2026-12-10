@@ -329,3 +329,86 @@ def test_received_at_may_be_late(client):
     response = client.post("/decide", json=body)
 
     assert response.status_code == 200
+
+
+def test_received_at_may_be_the_same_as_ts(client):
+    """Section 7.2: received_at is never earlier than ts, so it may be equal."""
+    client.post("/decide", json=config())
+
+    body = transfer(2, ts="2026-12-10T23:00:00+06:00")
+    body["received_at"] = "2026-12-10T23:00:00+06:00"
+
+    response = client.post("/decide", json=body)
+
+    assert response.status_code == 200
+
+
+def test_an_event_time_may_not_go_backwards_after_a_gap_is_given_up(client):
+    """A seq may be missing for good, and the event time still moves on.
+
+    Section 7.2: ts is strictly increasing with seq, so a higher seq always
+    happened later. When the gap timeout gives seq 2 up, the night moves past
+    it, and the event that follows is still later than the one before the
+    gap.
+    """
+    client.post("/decide", json=config())
+
+    # Seq 2 never arrives. Seq 3 is processed once the gap is given up.
+    first = client.post("/decide", json=transfer(3, ts="2026-12-10T23:10:00+06:00"))
+    assert first.status_code == 200
+
+    # Seq 4 claims to have happened before seq 3.
+    second = client.post("/decide", json=transfer(4, ts="2026-12-10T23:05:00+06:00"))
+
+    assert second.status_code == 400
+    assert second.json() == {"error": "INVALID_FIELD"}
+
+
+def test_the_event_time_is_still_checked_after_several_gaps_are_given_up(client):
+    """The check survives a gap of more than one missing seq."""
+    client.post("/decide", json=config())
+
+    # Seq 2 and 3 never arrive. Seq 4 is processed once the gap is given up.
+    first = client.post("/decide", json=transfer(4, ts="2026-12-10T23:10:00+06:00"))
+    assert first.status_code == 200
+
+    second = client.post("/decide", json=transfer(5, ts="2026-12-10T23:09:00+06:00"))
+
+    assert second.status_code == 400
+    assert second.json() == {"error": "INVALID_FIELD"}
+
+
+def test_an_event_after_a_gap_that_happened_later_is_accepted(client):
+    """Giving a gap up does not reject the events that follow it."""
+    client.post("/decide", json=config())
+
+    first = client.post("/decide", json=transfer(3, ts="2026-12-10T23:10:00+06:00"))
+    second = client.post("/decide", json=transfer(4, ts="2026-12-10T23:11:00+06:00"))
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+
+
+def test_a_rejected_event_leaves_the_event_time_where_it_was(client):
+    """An event that is rejected changes no state, so it changes no time.
+
+    Section 8.4: an invalid event changes no state, is not stored, and does
+    not take its seq's turn. The event that comes after it may therefore
+    carry the same event time.
+    """
+    client.post("/decide", json=config())
+    client.post("/decide", json=transfer(2, ts="2026-12-10T23:00:00+06:00"))
+
+    # Seq 3 is rejected: it names an account the night does not have.
+    bad = client.post(
+        "/decide",
+        json=transfer(3, ts="2026-12-10T23:05:00+06:00", account_id="A-999"),
+    )
+    assert bad.status_code == 400
+
+    # The event that comes after it carries the same event time as the
+    # rejected one, and is accepted.
+    good = client.post("/decide", json=transfer(3, ts="2026-12-10T23:05:00+06:00"))
+
+    assert good.status_code == 200
+    assert good.json()["decision"] == "APPROVE"

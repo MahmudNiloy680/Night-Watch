@@ -43,8 +43,14 @@ class SessionState:
     #: The customer of each account.
     customers: dict[str, str] = field(default_factory=dict)
 
-    #: The event time of each processed event, by sequence number.
-    timestamps: dict[int, Any] = field(default_factory=dict)
+    #: The event time of the last processed event, and the seq it had.
+    #:
+    #: Problem Statement Section 7.2: ``ts`` is strictly increasing with
+    #: seq, so a higher seq always happened later. The last event time is
+    #: kept as one pair, because a sequence number may be missing for good:
+    #: when a gap is given up, the night moves past the missing seq and the
+    #: event that follows it is still later than the one before the gap.
+    last_event: tuple[int, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.ledger is None and self.config is not None:

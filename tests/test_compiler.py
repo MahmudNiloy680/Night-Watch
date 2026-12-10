@@ -152,10 +152,6 @@ def test_the_stop_flag_is_always_present_even_when_the_desk_omits_it():
         ("50000 Taka no more than", "lte"),
         ("50000 Taka more than", "gt"),
         ("50000 Taka less than", "lt"),
-        ("50000 Taka above", "gt"),
-        ("50000 Taka below", "lt"),
-        ("50000 Taka under", "lt"),
-        ("50000 Taka over", "gt"),
     ],
 )
 def test_boundary_words_give_their_operators(phrase, operator):
@@ -174,6 +170,35 @@ def test_boundary_words_give_their_operators(phrase, operator):
         "op": operator,
         "value": 50000,
     }
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "over",
+        "under",
+        "above",
+        "below",
+        "up to",
+        "within",
+        "between",
+        "around",
+        "about",
+    ],
+)
+def test_the_vague_boundary_words_are_rejected(word):
+    """Section 1.7: never "over", "under", "above", "below", "up to",
+    "within", "between", "around", "about", or anything vague."""
+    with pytest.raises(CompilationError):
+        compile_rule(
+            {
+                "id": "R-1",
+                "text": (
+                    f"If the amount is {word} 50000 Taka, then decline it as an "
+                    "account takeover and don't check any further rules."
+                ),
+            }
+        )
 
 
 @pytest.mark.parametrize(
@@ -699,3 +724,117 @@ def test_the_compilation_error_carries_the_rule_id():
 
     assert exc.value.rule_id == "R-BAD"
     assert exc.value.code == "COMPILATION_FAILED"
+
+
+# ---------------------------------------------------------------------------
+# The wording Section 1.7 forbids
+# ---------------------------------------------------------------------------
+
+
+def test_unless_is_rejected():
+    """Section 1.7: "'Unless' is never used."""
+    with pytest.raises(CompilationError):
+        compile_rule(
+            {
+                "id": "R-1",
+                "text": (
+                    "If the rail is npsb unless the amount is 50000 Taka, then "
+                    "decline it as an account takeover and don't check any "
+                    "further rules."
+                ),
+            }
+        )
+
+
+@pytest.mark.parametrize("word", ["stop", "block", "reject", "flag", "allow"])
+def test_the_forbidden_outcome_words_are_rejected(word):
+    """Section 1.7: the words "stop", "block", "reject", "flag" and "allow"
+    are never used for an outcome."""
+    with pytest.raises(CompilationError):
+        compile_rule(
+            {
+                "id": "R-1",
+                "text": (
+                    f"If the amount is 50000 Taka, then {word} it as an account "
+                    "takeover and don't check any further rules."
+                ),
+            }
+        )
+
+
+def test_a_forbidden_word_inside_a_quoted_value_is_a_value_not_vocabulary():
+    """A quoted open text value keeps its words: they are never vocabulary."""
+    compiled = compile_rule(
+        {
+            "id": "R-1",
+            "text": (
+                "If the memo is \"unless\", then decline it as an account "
+                "takeover and don't check any further rules."
+            ),
+        }
+    )
+
+    assert compiled["when"] == {"fact": "event.memo", "op": "eq", "value": "unless"}
+
+
+def test_a_forbidden_word_inside_a_longer_word_is_not_the_forbidden_word():
+    """Only the word itself is forbidden, not a word that contains it."""
+    compiled = compile_rule(
+        {
+            "id": "R-1",
+            "text": (
+                "If the payee's name is \"overlord\", then decline it as an "
+                "account takeover and don't check any further rules."
+            ),
+        }
+    )
+
+    assert compiled["when"] == {
+        "fact": "event.counterparty.name",
+        "op": "eq",
+        "value": "overlord",
+    }
+
+
+def test_a_group_may_be_enumerated_with_commas():
+    """Section 1.7: a group is said as "all of these: ..."."""
+    compiled = compile_rule(
+        {
+            "id": "R-1",
+            "text": (
+                "If all of these: the rail is npsb, the amount is 50000 Taka, "
+                "then decline it as an account takeover and don't check any "
+                "further rules."
+            ),
+        }
+    )
+
+    assert compiled["when"] == {
+        "all": [
+            {"fact": "event.rail", "op": "eq", "value": "NPSB"},
+            {"fact": "event.amount", "op": "eq", "value": 50000},
+        ]
+    }
+
+
+def test_a_spoken_list_without_come_together_is_a_group_of_all():
+    """Section 1.7: a spoken list ("three things: ...") is a group of "all"."""
+    compiled = compile_rule(
+        {
+            "id": "R-1",
+            "text": (
+                "If three things: the rail is npsb, the amount is 50000 Taka, "
+                'and the geo is "Dhaka", then decline it as an account '
+                "takeover and don't check any further rules."
+            ),
+        }
+    )
+
+    assert set(compiled["when"]) == {"all"}
+    assert {
+        (leaf["fact"], leaf["op"], leaf["value"]) for leaf in compiled["when"]["all"]
+    } == {
+        ("event.rail", "eq", "NPSB"),
+        ("event.amount", "eq", 50000),
+        ("event.geo", "eq", "Dhaka"),
+    }

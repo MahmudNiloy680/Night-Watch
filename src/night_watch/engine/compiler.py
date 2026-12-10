@@ -436,8 +436,7 @@ _CLAUSE_PATTERNS: list[tuple[str, str]] = [
 #: Words that introduce a comparison boundary, and the operator each gives.
 #:
 #: Section 1.7: ``gte`` is "X or more" / "at least X"; ``lte`` is "X or less" /
-#: "no more than X"; ``gt`` is "more than X" / "above" / "up to" / "over";
-#: ``lt`` is "less than X" / "under" / "below".
+#: "no more than X"; ``gt`` is "more than X"; ``lt`` is "less than X".
 _BOUNDARY_WORDS: list[tuple[str, str]] = [
     ("at least", "gte"),
     ("no more than", "lte"),
@@ -454,14 +453,44 @@ _BOUNDARY_WORDS: list[tuple[str, str]] = [
     ("greater than", "gt"),
     ("larger than", "gt"),
     ("smaller than", "lt"),
-    ("above", "gt"),
-    ("below", "lt"),
-    ("under", "lt"),
-    ("over", "gt"),
-    ("up to", "lte"),
-    ("around", "lte"),
-    ("about", "lte"),
 ]
+
+#: Boundary wording that Section 1.7 forbids.
+#:
+#: Section 1.7, Boundaries row: "Never 'over', 'under', 'above', 'below',
+#: 'up to', 'within', 'between', 'around', 'about', or anything vague."
+#:
+#: These words are not read as a comparison at all. A rule that uses one was
+#: not written in the rule language, so it fails to compile rather than being
+#: read as the nearest published boundary.
+_FORBIDDEN_BOUNDARIES: tuple[str, ...] = (
+    "over",
+    "under",
+    "above",
+    "below",
+    "up to",
+    "within",
+    "between",
+    "around",
+    "about",
+)
+
+#: Words that Section 1.7 forbids outright.
+#:
+#: Section 1.7, Not and missing row: "'Unless' is never used." Section 1.7
+#: also says that "the words 'stop', 'block', 'reject', 'flag' and 'allow' are
+#: never used for an outcome".
+#:
+#: Like a forbidden boundary word, these are not read as part of a value: a
+#: rule that uses one fails to compile.
+_FORBIDDEN_WORDS: tuple[str, ...] = (
+    "unless",
+    "stop",
+    "block",
+    "reject",
+    "flag",
+    "allow",
+)
 
 #: Words that negate an equality.
 _NEGATION_WORDS = (
@@ -487,6 +516,14 @@ _GROUP_OPENERS: list[tuple[str, str]] = [
     ("all of these:", "all"),
     ("any one of these:", "any"),
 ]
+
+#: A spoken list: "three things: ...", "two conditions: ...". The number of
+#: things named is only a way of speaking; the list itself is a group of
+#: "all".
+_SPOKEN_LIST = re.compile(
+    r"^(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+) "
+    r"(?:things|conditions|points|items|reasons):\s*"
+)
 
 #: Words that introduce the condition when the desk says the outcome first.
 _CONDITION_OPENERS = (
@@ -579,6 +616,22 @@ def _is_word_boundary(text: str, start: int, end: int) -> bool:
     return not before.isalnum() and not after.isalnum()
 
 
+def _contains_word(text: str, word: str) -> bool:
+    """True when the text names the word, and not a word that contains it."""
+    index = 0
+
+    while True:
+        index = text.find(word, index)
+
+        if index == -1:
+            return False
+
+        if _is_word_boundary(text, index, index + len(word)):
+            return True
+
+        index += 1
+
+
 def _find_outcome_word(text: str, phrase: str) -> int | None:
     """Find a phrase at a word boundary."""
     index = 0
@@ -617,6 +670,8 @@ class _Parser:
     def parse(self) -> dict[str, Any]:
         text = self.text
 
+        self._reject_forbidden_wording(text)
+
         # The stop flag is always said, wherever the desk says it.
         text, stop = self._take_stop(text)
 
@@ -634,6 +689,32 @@ class _Parser:
             "then": {"decision": decision, "reason": reason, "freeze": freeze},
             "stop": stop,
         }
+
+    def _reject_forbidden_wording(self, text: str) -> None:
+        """Reject the wording Section 1.7 says is never used.
+
+        Section 1.7's Boundaries row forbids "over", "under", "above",
+        "below", "up to", "within", "between", "around" and "about", and its
+        Not and missing row says that "unless" is never used. Section 1.7
+        also forbids "stop", "block", "reject", "flag" and "allow" as outcome
+        words.
+
+        These words are not read as a comparison or as part of a value. A
+        rule that uses one was not written in the rule language, so it fails
+        to compile (Section 1.8) rather than being read as the nearest
+        published wording.
+
+        The check runs on the folded text, in which the quoted open-text
+        values have already been replaced by placeholders: a memo word that
+        happens to be "reject" is a value, not rule vocabulary.
+        """
+        for word in _FORBIDDEN_BOUNDARIES:
+            if _contains_word(text, word):
+                raise self.fail(f"{word!r} is never used as a boundary")
+
+        for word in _FORBIDDEN_WORDS:
+            if _contains_word(text, word):
+                raise self.fail(f"{word!r} is never used")
 
     def _take_stop(self, text: str) -> tuple[str, bool | None]:
         """Remove the stop flag from the text and return it.
@@ -1059,26 +1140,31 @@ class _ConditionParser:
 
             inner = text[len(phrase):].strip()
 
-            if kind == "all":
-                parts = self._split_on_and(inner)
-                return {"all": [self._parse_leaf_or_group(part) for part in parts]}
+            parts = self._split_group_members(inner, kind)
 
-            parts = self._split_any_members(inner)
-            return {"any": [self._parse_leaf_or_group(part) for part in parts]}
+            return {
+                kind: [self._parse_leaf_or_group(part) for part in parts]
+            }
 
         return None
 
     def _parse_leaf_or_group(self, text: str) -> dict[str, Any]:
         text = self._strip_noise(text)
 
+        spoken = _SPOKEN_LIST.match(text)
+
+        if spoken is not None:
+            inner = text[spoken.end():].strip()
+            parts = self._split_group_members(inner, "all")
+            return {"all": [self._parse_leaf_or_group(p) for p in parts]}
+
         for phrase, kind in _GROUP_OPENERS:
             if text.startswith(phrase):
                 inner = text[len(phrase):].strip()
-                if kind == "all":
-                    parts = self._split_on_and(inner)
-                    return {"all": [self._parse_leaf_or_group(p) for p in parts]}
-                parts = self._split_any_members(inner)
-                return {"any": [self._parse_leaf_or_group(p) for p in parts]}
+                parts = self._split_group_members(inner, kind)
+                return {
+                    kind: [self._parse_leaf_or_group(part) for part in parts]
+                }
 
         return self._parse_sequence(text)
 
@@ -1090,6 +1176,29 @@ class _ConditionParser:
         and C"), which is a plain enumeration rather than a group of "all".
         """
         parts = self._split_top_level(text, " or ")
+
+        if len(parts) > 1:
+            return parts
+
+        listed = self._split_top_level(text, ",")
+
+        if len(listed) > 1:
+            return listed
+
+        return self._split_on_and(text)
+
+    def _split_group_members(self, text: str, kind: str) -> list[str]:
+        """Split the members of a group.
+
+        Section 1.7: a group is said either as "both ... and ..." / "either
+        ... or ...", or as a list ("all of these: A, B and C", or a spoken
+        list such as "three things: A, B and C"). The members of an "all"
+        group may therefore also be enumerated with commas.
+        """
+        if kind == "any":
+            return self._split_any_members(text)
+
+        parts = self._split_top_level(text, " and ")
 
         if len(parts) > 1:
             return parts

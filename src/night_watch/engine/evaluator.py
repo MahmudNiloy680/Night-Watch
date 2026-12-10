@@ -59,7 +59,9 @@ def _contains_any(value: Any, candidates: Any) -> bool:
             unicodedata.normalize("NFC", candidate).lower()
         )
 
-        if normalized_candidate and normalized_candidate in normalized_value:
+        # Rule Language Section 1.4: an empty-string element matches any
+        # present string, so the empty candidate is kept here.
+        if normalized_candidate in normalized_value:
             return True
 
     return False

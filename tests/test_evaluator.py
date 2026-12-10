@@ -125,3 +125,13 @@ def test_collect_read_facts():
         "account.balance",
         "counterparty.is_new",
     }
+
+def test_contains_any_with_an_empty_string_element():
+    """Section 1.4: an empty-string element matches any present string."""
+    assert _compare("Invest Bonus Payment", "contains_any", [""])
+    assert _compare("", "contains_any", [""])
+
+
+def test_contains_any_on_a_missing_fact_is_false():
+    assert not _compare(MISSING, "contains_any", [""])
+    assert not _compare(None, "contains_any", [""])
