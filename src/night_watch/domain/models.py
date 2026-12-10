@@ -54,14 +54,17 @@ class EventEnvelope(DomainModel):
     type: EventType
     ts: datetime
     received_at: datetime
-    
+
     @field_validator("ts", "received_at", mode="before")
     @classmethod
     def validate_timestamp(cls, value: Any) -> datetime:
         return validate_dhaka_timestamp(value)
-    
+
     @model_validator(mode="after")
     def validate_received_at(self) -> "EventEnvelope":
+        # Problem Statement Section 7.2: received_at is never earlier than
+        # ts. It carries no order of its own, so it is never used to order
+        # the events of a night.
         if self.received_at < self.ts:
             raise ValueError("received_at cannot precede ts")
         return self

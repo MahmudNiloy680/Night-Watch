@@ -36,6 +36,7 @@ class BankLedger:
         self.resolved_holds: set[int] = set()
         self.hold_counts: dict[str, int] = {}
         self.fraudster_accounts: set[str] = set()
+        self.event_types: dict[int, str] = {}
 
     def balance(self, account_id: str) -> int:
         return self.accounts[account_id].available_balance
@@ -69,6 +70,8 @@ class BankLedger:
     ) -> dict:
         self._validate_amount(amount)
         account = self.accounts[account_id]
+
+        self.event_types[seq] = event_type
 
         if account.frozen:
             decision = "DECLINE"
@@ -121,7 +124,19 @@ class BankLedger:
         *,
         payee_account_id: str | None = None,
     ) -> bool:
-        """Resolve an open hold. Return False if no open hold exists."""
+        """Resolve an open hold. Return False if no open hold exists.
+
+        A FRAUD verdict on a TRANSFER marks the payee as a confirmed fraudster
+        whatever the transfer was decided as, so the marking does not depend
+        on an open hold (Problem Statement 10.4).
+        """
+        if (
+            verdict == "FRAUD"
+            and payee_account_id
+            and self.event_types.get(seq) == "TRANSFER"
+        ):
+            self.fraudster_accounts.add(payee_account_id)
+
         hold = self.holds.pop(seq, None)
 
         if hold is None or seq in self.resolved_holds:
@@ -131,9 +146,6 @@ class BankLedger:
 
         if verdict == "FRAUD":
             self.credit(hold.account_id, hold.amount)
-
-            if hold.event_type == "TRANSFER" and payee_account_id:
-                self.fraudster_accounts.add(payee_account_id)
 
         elif verdict == "LEGIT" and hold.receiver_account_id is not None:
             self.credit(hold.receiver_account_id, hold.amount)

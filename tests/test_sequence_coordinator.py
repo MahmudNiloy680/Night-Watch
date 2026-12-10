@@ -127,3 +127,152 @@ def test_sessions_are_isolated():
 
     assert coordinator.get_session("S-1").data["processed"] == [1, 2]
     assert coordinator.get_session("S-2").data["processed"] == [1, 2]
+
+
+def rejecting_processor(data, record):
+    """A processor that rejects seq 2 the way a failed compilation does."""
+    if data["seq"] == 2:
+        raise SequenceError("COMPILATION_FAILED")
+
+    record.data.setdefault("processed", []).append(data["seq"])
+    return {"decision": "ACK", "seq": data["seq"]}
+
+
+def test_rejected_event_consumes_its_sequence_turn():
+    coordinator = SequenceCoordinator()
+    start(coordinator)
+
+    with pytest.raises(SequenceError) as exc:
+        coordinator.handle(event("S-1", 2), rejecting_processor)
+
+    assert exc.value.code == "COMPILATION_FAILED"
+
+    record = coordinator.get_session("S-1")
+
+    assert record.next_seq == 3
+    assert record.rejections[2] == "COMPILATION_FAILED"
+    assert 2 not in record.pending
+
+
+def test_duplicate_of_rejected_event_replays_the_same_rejection():
+    coordinator = SequenceCoordinator()
+    start(coordinator)
+
+    with pytest.raises(SequenceError):
+        coordinator.handle(event("S-1", 2), rejecting_processor)
+
+    with pytest.raises(SequenceError) as exc:
+        coordinator.handle(event("S-1", 2), rejecting_processor)
+
+    assert exc.value.code == "COMPILATION_FAILED"
+    # The rejected event must not be processed a second time.
+    assert coordinator.get_session("S-1").data["processed"] == [1]
+    # The rejection is stored, not left waiting.
+    assert 2 not in coordinator.get_session("S-1").pending
+
+
+def test_duplicate_of_rejected_event_with_changed_payload_is_a_mismatch():
+    coordinator = SequenceCoordinator()
+    start(coordinator)
+
+    with pytest.raises(SequenceError):
+        coordinator.handle(event("S-1", 2), rejecting_processor)
+
+    with pytest.raises(SequenceError) as exc:
+        coordinator.handle(
+            event("S-1", 2, marker="changed"),
+            rejecting_processor,
+        )
+
+    assert exc.value.code == "PAYLOAD_MISMATCH"
+
+
+def test_rejected_event_does_not_block_later_sequences():
+    coordinator = SequenceCoordinator()
+    start(coordinator)
+
+    with pytest.raises(SequenceError):
+        coordinator.handle(event("S-1", 2), rejecting_processor)
+
+    assert coordinator.handle(event("S-1", 3), rejecting_processor) == {
+        "decision": "ACK",
+        "seq": 3,
+    }
+    assert coordinator.get_session("S-1").next_seq == 4
+
+
+def test_unexpected_error_does_not_consume_the_sequence_turn():
+    coordinator = SequenceCoordinator()
+    start(coordinator)
+
+    def failing_processor(data, record):
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        coordinator.handle(event("S-1", 2), failing_processor)
+
+    record = coordinator.get_session("S-1")
+
+    assert record.next_seq == 2
+    assert record.rejections == {}
+    assert 2 in record.pending
+
+
+def test_failed_session_start_keeps_the_night_initialized():
+    coordinator = SequenceCoordinator()
+
+    def failing_start(data, record):
+        record.data["config"] = {"accounts": ["A-1"]}
+        record.data["active_ruleset"] = None
+        raise SequenceError("COMPILATION_FAILED")
+
+    with pytest.raises(SequenceError) as exc:
+        coordinator.handle(
+            event("S-1", 1, "SESSION_START"),
+            failing_start,
+        )
+
+    assert exc.value.code == "COMPILATION_FAILED"
+
+    record = coordinator.get_session("S-1")
+
+    assert record is not None
+    assert record.data["config"] == {"accounts": ["A-1"]}
+    assert record.data["active_ruleset"] is None
+    assert record.next_seq == 2
+    assert record.rejections[1] == "COMPILATION_FAILED"
+
+
+def test_duplicate_of_failed_session_start_replays_the_same_rejection():
+    coordinator = SequenceCoordinator()
+
+    def failing_start(data, record):
+        raise SequenceError("COMPILATION_FAILED")
+
+    with pytest.raises(SequenceError):
+        coordinator.handle(event("S-1", 1, "SESSION_START"), failing_start)
+
+    with pytest.raises(SequenceError) as exc:
+        coordinator.handle(event("S-1", 1, "SESSION_START"), failing_start)
+
+    assert exc.value.code == "COMPILATION_FAILED"
+    # The night survives the failed start; it is not torn down.
+    assert coordinator.get_session("S-1") is not None
+
+
+def test_night_continues_after_a_failed_session_start():
+    coordinator = SequenceCoordinator()
+
+    def failing_start(data, record):
+        record.data["config"] = {"accounts": ["A-1"]}
+        raise SequenceError("COMPILATION_FAILED")
+
+    with pytest.raises(SequenceError):
+        coordinator.handle(event("S-1", 1, "SESSION_START"), failing_start)
+
+    assert coordinator.handle(event("S-1", 2), processor) == {
+        "decision": "ACK",
+        "seq": 2,
+    }
+    assert coordinator.get_session("S-1").data["processed"] == [2]
+

@@ -10,8 +10,22 @@ from typing import Any
 
 
 class SequenceError(Exception):
-    def __init__(self, code: str):
+    """A rejection of one event.
+
+    Problem Statement Section 8.4 draws two kinds of rejection apart:
+
+    * a 422 (``COMPILATION_FAILED``) *does* take its seq's turn, and an exact
+      duplicate replays the same 422 (Rule Language Section 1.8);
+    * a 400 changes no state, is not stored, and does not take its seq's
+      turn.
+
+    ``consumes_turn`` says which kind of rejection this is. It defaults to
+    True, because the terminal rejections are the common case.
+    """
+
+    def __init__(self, code: str, *, consumes_turn: bool = True):
         self.code = code
+        self.consumes_turn = consumes_turn
         super().__init__(code)
 
 
@@ -22,6 +36,7 @@ class PendingEvent:
     completed: threading.Event = field(default_factory=threading.Event)
     response: dict[str, Any] | None = None
     error: Exception | None = None
+    error_code: str | None = None
 
 
 @dataclass
@@ -31,6 +46,7 @@ class SessionRecord:
     data: dict[str, Any] = field(default_factory=dict)
     responses: dict[int, dict[str, Any]] = field(default_factory=dict)
     payload_keys: dict[int, str] = field(default_factory=dict)
+    rejections: dict[int, str] = field(default_factory=dict)
     pending: dict[int, PendingEvent] = field(default_factory=dict)
     gap_started_at: float | None = None
     condition: threading.Condition = field(
@@ -109,6 +125,14 @@ class SequenceCoordinator:
 
             try:
                 response = processor(event, record)
+            except SequenceError as exc:
+                # The night still exists with its config and accounts, but it
+                # has no active rules. The rejection is stored, so an exact
+                # duplicate replays the same 422.
+                record.rejections[1] = exc.code
+                record.payload_keys[1] = key
+                record.next_seq = 2
+                raise
             except Exception:
                 self._sessions.pop(session_id, None)
                 raise
@@ -130,6 +154,11 @@ class SequenceCoordinator:
         if previous_key != key:
             raise SequenceError("PAYLOAD_MISMATCH")
 
+        rejection = record.rejections.get(seq)
+
+        if rejection is not None:
+            raise SequenceError(rejection)
+
         return copy.deepcopy(record.responses[seq])
 
     def _submit(
@@ -144,7 +173,7 @@ class SequenceCoordinator:
         timeout = gap_timeout_ms / 1000
 
         with record.condition:
-            if seq in record.responses:
+            if seq in record.responses or seq in record.rejections:
                 return self._replay_or_reject(record, seq, key)
 
             if seq < record.next_seq:
@@ -214,6 +243,21 @@ class SequenceCoordinator:
                 record.payload_keys[seq] = pending.payload_key
                 pending.response = response
                 record.next_seq += 1
+            except SequenceError as exc:
+                # A terminal rejection still takes the sequence turn, and an
+                # exact duplicate replays the same rejection. A 400 changes
+                # no state and takes no turn, so nothing is stored and a
+                # later event at the same seq is accepted afresh.
+                if exc.consumes_turn:
+                    record.rejections[seq] = exc.code
+                    record.payload_keys[seq] = pending.payload_key
+                    record.next_seq += 1
+
+                pending.error = exc
+                pending.error_code = exc.code
+                pending.completed.set()
+                record.condition.notify_all()
+                raise
             except Exception as exc:
                 pending.error = exc
                 # Do not silently consume an event if processing failed.

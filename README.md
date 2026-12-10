@@ -1,10 +1,10 @@
 # Night Watch
 
-Implementation workspace for **BYTE CITY AI Hackathon — RUET CSE Fest 2K27**.
+A real-time banking fraud decision service for **BYTE CITY AI Hackathon — RUET CSE Fest 2K27**.
 
-## Project status
-
-Requirements analysis is complete. This repository is at the architecture/bootstrap stage; the decision engine is not implemented yet.
+The service reads the rules the bank's risk desk speaks in plain English, compiles them into
+exact rule structures, and decides every event of a simulated night in order: money in,
+money out, holds, freezes, and the analysts' verdicts.
 
 ## Non-negotiable engineering rules
 
@@ -26,7 +26,7 @@ Requirements analysis is complete. This repository is at the architecture/bootst
 
 Use the standard library for core rule evaluation and feature calculations unless a dependency has a clear benefit.
 
-## Local setup
+## Setup
 
 ```bash
 python3 --version
@@ -34,16 +34,34 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 pip install -e ".[dev]"
-pytest
 ```
 
-Run the API:
+## Running the tests
+
+```bash
+pytest -q
+ruff check .
+```
+
+## Running the API
+
+For development, with the reload watcher:
 
 ```bash
 uvicorn night_watch.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Check:
+## Deployment
+
+The service is a **single process with a single worker**. It keeps all night state in memory,
+so a second worker would give a different answer. Deploy it as one process behind whatever
+HTTPS host the platform provides, and point the health check at `GET /health`.
+
+```bash
+uvicorn night_watch.main:app --host 0.0.0.0 --port 8000 --workers 1
+```
+
+Check that it is up:
 
 ```bash
 curl -i http://127.0.0.1:8000/health
@@ -54,6 +72,10 @@ Expected body:
 ```json
 {"status":"ok"}
 ```
+
+The platform must terminate TLS in front of this process and forward to port 8000. There is no
+database, no cache, and no external service: the service reads nothing but the events it is
+given.
 
 ## Repository workflow
 

@@ -163,3 +163,23 @@ def collect_read_facts(condition: dict[str, Any]) -> set[str]:
         return collect_read_facts(condition["not"])
 
     return {condition["fact"]}
+
+
+def read_facts_in_order(condition: dict[str, Any]) -> list[str]:
+    """Return the fact names of a condition tree, in the order they are read."""
+    if "all" in condition:
+        names: list[str] = []
+        for child in condition["all"]:
+            names.extend(read_facts_in_order(child))
+        return names
+
+    if "any" in condition:
+        names = []
+        for child in condition["any"]:
+            names.extend(read_facts_in_order(child))
+        return names
+
+    if "not" in condition:
+        return read_facts_in_order(condition["not"])
+
+    return [condition["fact"]]

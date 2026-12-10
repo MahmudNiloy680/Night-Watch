@@ -158,3 +158,55 @@ def test_decline_can_freeze_account():
     assert result["decision"] == "DECLINE"
     assert ledger.is_frozen("A-1")
     assert ledger.balance("A-1") == 80_000
+
+
+def test_fraud_verdict_marks_payee_as_fraudster_for_an_approved_transfer():
+    ledger = make_ledger()
+    process(ledger, decision="APPROVE")
+
+    resolved = ledger.resolve_hold(2, "FRAUD", payee_account_id="X-771")
+
+    # The payee is a fraudster whatever the transfer was decided as, but an
+    # approved transfer has no hold to resolve, so there is no money effect.
+    assert resolved is False
+    assert ledger.is_confirmed_fraud("X-771")
+    assert ledger.balance("A-1") == 65_000
+
+
+def test_fraud_verdict_marks_payee_as_fraudster_for_a_declined_transfer():
+    ledger = make_ledger()
+    process(ledger, decision="DECLINE")
+
+    resolved = ledger.resolve_hold(2, "FRAUD", payee_account_id="X-771")
+
+    assert resolved is False
+    assert ledger.is_confirmed_fraud("X-771")
+    assert ledger.balance("A-1") == 80_000
+
+
+def test_fraud_verdict_marks_payee_as_fraudster_for_a_held_transfer():
+    ledger = make_ledger()
+    process(ledger, decision="HOLD")
+
+    resolved = ledger.resolve_hold(2, "FRAUD", payee_account_id="X-771")
+
+    assert resolved is True
+    assert ledger.is_confirmed_fraud("X-771")
+
+
+def test_fraud_verdict_does_not_mark_payee_for_a_non_transfer():
+    ledger = make_ledger()
+    process(ledger, decision="HOLD", event_type="MFS_CASHOUT")
+
+    ledger.resolve_hold(2, "FRAUD", payee_account_id="X-771")
+
+    assert not ledger.is_confirmed_fraud("X-771")
+
+
+def test_legit_verdict_does_not_mark_payee_as_fraudster():
+    ledger = make_ledger()
+    process(ledger, decision="HOLD")
+
+    ledger.resolve_hold(2, "LEGIT", payee_account_id="X-771")
+
+    assert not ledger.is_confirmed_fraud("X-771")
