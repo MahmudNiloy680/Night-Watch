@@ -54,17 +54,40 @@ class EventEnvelope(DomainModel):
     type: EventType
     ts: datetime
     received_at: datetime
-
+    
     @field_validator("ts", "received_at", mode="before")
     @classmethod
     def validate_timestamp(cls, value: Any) -> datetime:
         return validate_dhaka_timestamp(value)
+    
+    @model_validator(mode="after")
+    def validate_received_at(self) -> "EventEnvelope":
+        if self.received_at < self.ts:
+            raise ValueError("received_at cannot precede ts")
+        return self
 
+
+class CustomerSegment(StrEnum):
+    STUDENT = "STUDENT"
+    SALARIED = "SALARIED"
+    BUSINESS = "BUSINESS"
+    ELDERLY = "ELDERLY"
+    EXPAT_FAMILY = "EXPAT_FAMILY"
+    GENERAL = "GENERAL"
+
+
+class AgeBand(StrEnum):
+    AGE_18_25 = "18-25"
+    AGE_26_35 = "26-35"
+    AGE_36_45 = "36-45"
+    AGE_46_59 = "46-59"
+    AGE_60_PLUS = "60+"
+    
 
 class CustomerProfile(DomainModel):
     id: str = Field(strict=True, min_length=1)
-    segment: str
-    age_band: str
+    segment: CustomerSegment
+    age_band: AgeBand
     account_age_days: int = Field(strict=True, ge=0)
     last_active_days: int = Field(strict=True, ge=0)
     avg_monthly_out: int = Field(strict=True, ge=0)
